@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Distant Focus</title>
+  <style>
+    :root {
+      --bg: #0b0c0e;
+      --fg: #e8e9ec;
+      --muted: rgba(232, 233, 236, 0.55);
+      --glass: rgba(15, 17, 20, 0.58);
+      --border: rgba(255, 255, 255, 0.14);
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+      user-select: none;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Segoe UI", sans-serif;
+      touch-action: none;
+    }
+
+    /* スタート画面 */
+    #start-screen {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      padding: 24px;
+      background: var(--bg);
+      z-index: 20;
+    }
+
+    #drop-zone {
+      width: min(420px, 100%);
+      padding: 48px 28px;
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      text-align: center;
+      background: rgba(255, 255, 255, 0.02);
+      transition: background 0.2s ease, border-color 0.2s ease;
+    }
+
+    #drop-zone.dragover {
+      background: rgba(255, 255, 255, 0.07);
+      border-color: rgba(255, 255, 255, 0.35);
+    }
+
+    #select-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: rgba(255, 255, 255, 0.08);
+      color: var(--fg);
+      font-size: 15px;
+      letter-spacing: 0.04em;
+      padding: 14px 26px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.2s ease;
+    }
+
+    #select-btn:hover {
+      background: rgba(255, 255, 255, 0.14);
+    }
+
+    .hint {
+      margin-top: 18px;
+      font-size: 12px;
+      color: var(--muted);
+      line-height: 1.6;
+    }
+
+    #file-input {
+      display: none;
+    }
+
+    /* ビューワー画面 */
+    #viewer-screen {
+      position: fixed;
+      inset: 0;
+      display: none;
+      overflow: hidden;
+      background: #000;
+      cursor: grab;
+    }
+
+    #viewer-screen.dragging {
+      cursor: grabbing;
+    }
+
+    #stage {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+    }
+
+    #media-el {
+      position: absolute;
+      top: 0;
+      left: 0;
+      transform-origin: 0 0;
+      will-change: transform;
+      pointer-events: none;
+      max-width: none;
+      max-height: none;
+      display: block;
+    }
+
+    /* 極小UIコントロール */
+    .controls {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      display: flex;
+      gap: 10px;
+      z-index: 10;
+    }
+
+    .ctrl-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--glass);
+      color: var(--fg);
+      backdrop-filter: blur(8px);
+      -webkit-backdrop-filter: blur(8px);
+      font-size: 12px;
+      letter-spacing: 0.04em;
+      padding: 10px 14px;
+      border-radius: 999px;
+      cursor: pointer;
+      transition: background 0.2s ease, opacity 0.2s ease;
+    }
+
+    .ctrl-btn:hover {
+      background: rgba(30, 34, 40, 0.8);
+    }
+
+    .ctrl-btn:active {
+      opacity: 0.7;
+    }
+
+    /* 撮影時の控えめなフラッシュ */
+    #flash {
+      position: fixed;
+      inset: 0;
+      background: #fff;
+      opacity: 0;
+      pointer-events: none;
+      z-index: 30;
+      transition: opacity 0.25s ease-out;
+    }
+
+    #flash.active {
+      opacity: 0.35;
+      transition: none;
+    }
+  </style>
+</head>
+<body>
+
+  <!-- スタート画面 -->
+  <main id="start-screen">
+    <div id="drop-zone">
+      <button id="select-btn" type="button">画像または動画を選択</button>
+      <p class="hint">
+        JPEG / PNG / WebP / MP4 / WebM<br />
+        ドラッグ＆ドロップも可（端末内のみで処理）
+      </p>
+      <input id="file-input" type="file" accept="image/jpeg,image/png,image/webp,video/mp4,video/webm" />
+    </div>
+  </main>
+
+  <!-- ビューワー画面 -->
+  <section id="viewer-screen" aria-label="ビューワー">
+    <div id="stage"></div>
+    <div class="controls">
+      <button id="change-btn" class="ctrl-btn" type="button">素材を変える</button>
+      <button id="shot-btn" class="ctrl-btn" type="button">スクショ</button>
+    </div>
+  </section>
+
+  <div id="flash"></div>
+
+  <script>
+    (() => {
+      const BASE_ZOOM = 3.0;
+      const MAX_ZOOM = 10.0;
+      const DOUBLE_TAP_FACTOR = 1.25;
+
+      const startScreen = document.getElementById('start-screen');
+      const dropZone = document.getElementById('drop-zone');
+      const selectBtn = document.getElementById('select-btn');
+      const fileInput = document.getElementById('file-input');
+
+      const viewerScreen = document.getElementById('viewer-screen');
+      const stage = document.getElementById('stage');
+      const changeBtn = document.getElementById('change-btn');
+      const shotBtn = document.getElementById('shot-btn');
+      const flash = document.getElementById('flash');
+
+      let mediaEl = null;
+      let mediaType = null; // 'image' | 'video'
+      let mediaUrl = null;
+      let naturalW = 0;
+      let naturalH = 0;
+
+      // 表示状態
+      let baseScale = 1;     // 画面を覆う(cover)ための基準スケール
+      let zoom = BASE_ZOOM;  // ユーザー倍率（3.0〜10.0、減少不可）
+      let tx = 0;            // X方向平行移動（px）
+      let ty = 0;            // Y方向平行移動（px）
+
+      // ポインタ制御
+      const pointers = new Map();
+      let isDragging = false;
+      let lastPanX = 0;
+      let lastPanY = 0;
+      let lastPinchDist = 0;
+      let lastTapTime = 0;
+      let lastTapX = 0;
+      let lastTapY = 0;
+
+      function currentScale() {
+        return baseScale * zoom;
+      }
+
+      function computeBaseScale() {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        if (!naturalW || !naturalH) return 1;
+        return Math.max(vw / naturalW, vh / naturalH);
+      }
+
+      function clampTranslation() {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const s = currentScale();
+        const scaledW = naturalW * s;
+        const scaledH = naturalH * s;
+
+        const minTx = vw - scaledW;
+        const minTy = vh - scaledH;
+
+        if (scaledW <= vw) {
+          tx = (vw - scaledW) / 2;
+        } else {
+          tx = Math.min(0, Math.max(minTx, tx));
+        }
+
+        if (scaledH <= vh) {
+          ty = (vh - scaledH) / 2;
+        } else {
+          ty = Math.min(0, Math.max(minTy, ty));
+        }
+      }
+
+      function applyTransform() {
+        if (!mediaEl) return;
+        clampTranslation();
+        const s = currentScale();
+        mediaEl.style.transform = `translate3d(${tx}px, ${ty}px, 0) scale(${s})`;
+      }
+
+      // 指定スクリーン座標 (cx, cy) を中心にズーム（一方向ロック）
+      function zoomAt(nextZoom, cx, cy) {
+        const clamped = Math.min(MAX_ZOOM, Math.max(zoom, nextZoom));
+        if (clamped <= zoom) return; // 縮小不可
+
+        const oldScale = currentScale();
+        const worldX = (cx - tx) / oldScale;
+        const worldY = (cy - ty) / oldScale;
+
+        zoom = clamped;
+        const newScale = currentScale();
+
+        tx = cx - worldX * newScale;
+        ty = cy - worldY * newScale;
+        applyTransform();
+      }
+
+      function initRandomView() {
+        baseScale = computeBaseScale();
+        zoom = BASE_ZOOM;
+
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const s = currentScale();
+        const maxOffsetX = Math.max(0, naturalW * s - vw);
+        const maxOffsetY = Math.max(0, naturalH * s - vh);
+
+        tx = -Math.random() * maxOffsetX;
+        ty = -Math.random() * maxOffsetY;
+        applyTransform();
+      }
+
+      function clearMedia() {
+        if (mediaEl) {
+          if (mediaType === 'video') {
+            mediaEl.pause();
+            mediaEl.removeAttribute('src');
+            mediaEl.load();
+          }
+          mediaEl.remove();
+          mediaEl = null;
+        }
+        if (mediaUrl) {
+          URL.revokeObjectURL(mediaUrl);
+          mediaUrl = null;
+        }
+        mediaType = null;
+        naturalW = 0;
+        naturalH = 0;
+        zoom = BASE_ZOOM;
+        pointers.clear();
+        isDragging = false;
+        lastPinchDist = 0;
+      }
+
+      function loadFile(file) {
+        if (!file) return;
+        const isImg = /^image\/(jpeg|png|webp)$/i.test(file.type);
+        const isVid = /^video\/(mp4|webm)$/i.test(file.type);
+        if (!isImg && !isVid) {
+          alert('対応形式: JPEG / PNG / WebP / MP4 / WebM');
+          return;
+        }
+
+        clearMedia();
+        mediaUrl = URL.createObjectURL(file);
+
+        if (isImg) {
+          const img = new Image();
+          img.id = 'media-el';
+          img.decoding = 'async';
+          img.onload = () => {
+            naturalW = img.naturalWidth;
+            naturalH = img.naturalHeight;
+            mediaType = 'image';
+            mediaEl = img;
+            stage.appendChild(img);
+            startScreen.style.display = 'none';
+            viewerScreen.style.display = 'block';
+            initRandomView();
+          };
+          img.onerror = () => {
+            alert('画像の読み込みに失敗しました。');
+            clearMedia();
+          };
+          img.src = mediaUrl;
+        } else {
+          const video = document.createElement('video');
+          video.id = 'media-el';
+          video.muted = true;
+          video.loop = true;
+          video.autoplay = true;
+          video.playsInline = true;
+          video.onloadedmetadata = () => {
+            naturalW = video.videoWidth;
+            naturalH = video.videoHeight;
+            mediaType = 'video';
+            mediaEl = video;
+            stage.appendChild(video);
+            startScreen.style.display = 'none';
+            viewerScreen.style.display = 'block';
+            initRandomView();
+            video.play().catch(() => {});
+          };
+          video.onerror = () => {
+            alert('動画の読み込みに失敗しました。');
+            clearMedia();
+          };
+          video.src = mediaUrl;
+        }
+      }
+
+      // ファイル選択・ドロップ
+      selectBtn.addEventListener('click', () => fileInput.click());
+      fileInput.addEventListener('change', (e) => {
+        const file = e.target.files && e.target.files[0];
+        if (file) loadFile(file);
+        fileInput.value = '';
+      });
+
+      ['dragenter', 'dragover'].forEach((evt) => {
+        dropZone.addEventListener(evt, (e) => {
+          e.preventDefault();
+          dropZone.classList.add('dragover');
+        });
+      });
+      ['dragleave', 'drop'].forEach((evt) => {
+        dropZone.addEventListener(evt, (e) => {
+          e.preventDefault();
+          dropZone.classList.remove('dragover');
+        });
+      });
+      dropZone.addEventListener('drop', (e) => {
+        const file = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
+        if (file) loadFile(file);
+      });
+
+      // 素材を変える（リセット）
+      changeBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        clearMedia();
+        viewerScreen.style.display = 'none';
+        startScreen.style.display = 'flex';
+      });
+
+      // スクリーンショット保存
+      shotBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (!mediaEl || !naturalW || !naturalH) return;
+
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const s = currentScale();
+
+        const srcX = Math.max(0, -tx / s);
+        const srcY = Math.max(0, -ty / s);
+        const srcW = Math.min(naturalW - srcX, vw / s);
+        const srcH = Math.min(naturalH - srcY, vh / s);
+
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.round(vw * dpr);
+        canvas.height = Math.round(vh * dpr);
+        const ctx = canvas.getContext('2d');
+
+        ctx.drawImage(mediaEl, srcX, srcY, srcW, srcH, 0, 0, canvas.width, canvas.height);
+
+        const link = document.createElement('a');
+        const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+        link.download = `distant-focus-${ts}.png`;
+        link.href = canvas.toDataURL('image/png');
+        link.click();
+
+        flash.classList.add('active');
+        requestAnimationFrame(() => {
+          requestAnimationFrame(() => {
+            flash.classList.remove('active');
+          });
+        });
+      });
+
+      // マウスホイール（上回転＝拡大のみ）
+      viewerScreen.addEventListener('wheel', (e) => {
+        if (!mediaEl) return;
+        e.preventDefault();
+        if (e.deltaY < 0) {
+          const factor = Math.pow(1.0018, -e.deltaY);
+          zoomAt(zoom * factor, e.clientX, e.clientY);
+        }
+        // e.deltaY >= 0（縮小方向）は無視
+      }, { passive: false });
+
+      // ポインタ操作（ドラッグパン・ピンチ拡大・ダブルタップ拡大）
+      function getPinchInfo() {
+        const pts = Array.from(pointers.values());
+        const dx = pts[1].x - pts[0].x;
+        const dy = pts[1].y - pts[0].y;
+        return {
+          dist: Math.hypot(dx, dy),
+          cx: (pts[0].x + pts[1].x) / 2,
+          cy: (pts[0].y + pts[1].y) / 2
+        };
+      }
+
+      viewerScreen.addEventListener('pointerdown', (e) => {
+        if (e.target.closest('.controls')) return;
+        if (!mediaEl) return;
+
+        viewerScreen.setPointerCapture(e.pointerId);
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        if (pointers.size === 1) {
+          const now = Date.now();
+          const dt = now - lastTapTime;
+          const dist = Math.hypot(e.clientX - lastTapX, e.clientY - lastTapY);
+
+          if (dt > 0 && dt < 280 && dist < 32) {
+            // ダブルタップで拡大
+            zoomAt(zoom * DOUBLE_TAP_FACTOR, e.clientX, e.clientY);
+            lastTapTime = 0;
+          } else {
+            lastTapTime = now;
+            lastTapX = e.clientX;
+            lastTapY = e.clientY;
+          }
+
+          isDragging = true;
+          lastPanX = e.clientX;
+          lastPanY = e.clientY;
+          viewerScreen.classList.add('dragging');
+        } else if (pointers.size === 2) {
+          isDragging = false;
+          viewerScreen.classList.remove('dragging');
+          lastPinchDist = getPinchInfo().dist;
+        }
+      });
+
+      viewerScreen.addEventListener('pointermove', (e) => {
+        if (!pointers.has(e.pointerId) || !mediaEl) return;
+        pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+        if (pointers.size === 1 && isDragging) {
+          const dx = e.clientX - lastPanX;
+          const dy = e.clientY - lastPanY;
+          lastPanX = e.clientX;
+          lastPanY = e.clientY;
+          tx += dx;
+          ty += dy;
+          applyTransform();
+        } else if (pointers.size === 2) {
+          const info = getPinchInfo();
+          if (lastPinchDist > 0 && info.dist > lastPinchDist) {
+            // ピンチアウト（拡大）のみ反映
+            const ratio = info.dist / lastPinchDist;
+            zoomAt(zoom * ratio, info.cx, info.cy);
+          }
+          lastPinchDist = info.dist;
+        }
+      });
+
+      function endPointer(e) {
+        pointers.delete(e.pointerId);
+        if (pointers.size < 2) {
+          lastPinchDist = 0;
+        }
+        if (pointers.size === 1) {
+          const remaining = Array.from(pointers.values())[0];
+          isDragging = true;
+          lastPanX = remaining.x;
+          lastPanY = remaining.y;
+          viewerScreen.classList.add('dragging');
+        } else if (pointers.size === 0) {
+          isDragging = false;
+          viewerScreen.classList.remove('dragging');
+        }
+      }
+
+      viewerScreen.addEventListener('pointerup', endPointer);
+      viewerScreen.addEventListener('pointercancel', endPointer);
+
+      // リサイズ追従（倍率ロックは維持）
+      window.addEventListener('resize', () => {
+        if (!mediaEl) return;
+        const oldScale = currentScale();
+        const centerWorldX = (window.innerWidth / 2 - tx) / oldScale;
+        const centerWorldY = (window.innerHeight / 2 - ty) / oldScale;
+
+        baseScale = computeBaseScale();
+        const newScale = currentScale();
+        tx = window.innerWidth / 2 - centerWorldX * newScale;
+        ty = window.innerHeight / 2 - centerWorldY * newScale;
+        applyTransform();
+      });
+    })();
+  </script>
+</body>
+</html>
